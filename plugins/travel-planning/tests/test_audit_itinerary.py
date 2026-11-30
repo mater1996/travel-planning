@@ -155,6 +155,52 @@ class AuditItineraryTest(unittest.TestCase):
         self.assertTrue(any("缺少 mode" in item for item in result["blocking"]))
         self.assertTrue(any("缺少 fallback" in item for item in result["blocking"]))
 
+    def test_transport_duration_blocks_insufficient_allocated_time(self) -> None:
+        data = self.load_example()
+        event = data["days"][0]["events"][0]
+        event["time"], event["end_time"] = "08:59", "09:00"
+        route = next(item for item in data["planning"]["transport_edges"] if item["id"] == "r1")
+        route["door_to_door_minutes"] = 60
+        route["door_to_door_duration"] = "60分钟"
+        result = audit_itinerary.audit(data)
+        self.assertEqual(result["status"], "fail")
+        self.assertTrue(any("分配 1 分钟" in item and "需要 60 分钟" in item for item in result["blocking"]))
+
+    def test_transport_duration_accepts_exact_surplus_and_range_upper_bound(self) -> None:
+        data = self.load_example()
+        route = next(item for item in data["planning"]["transport_edges"] if item["id"] == "r1")
+        event = data["days"][0]["events"][0]
+        route["door_to_door_duration"] = "10–20分钟"
+        event["time"], event["end_time"] = "08:40", "09:00"
+        self.assertFalse(any("时间不足" in item for item in audit_itinerary.audit(data)["blocking"]))
+        event["time"], event["end_time"] = "08:40", "08:59"
+        self.assertTrue(any("需要 20 分钟" in item for item in audit_itinerary.audit(data)["blocking"]))
+
+    def test_transport_duration_reports_unparseable_value(self) -> None:
+        data = self.load_example()
+        route = next(item for item in data["planning"]["transport_edges"] if item["id"] == "r1")
+        route["door_to_door_duration"] = "按现场客流"
+        result = audit_itinerary.audit(data)
+        self.assertTrue(any("无法校验耗时" in item for item in result["blocking"]))
+
+    def test_scheduled_intercity_duration_is_not_compared_to_ground_transfer(self) -> None:
+        data = self.load_example()
+        route = next(item for item in data["planning"]["transport_edges"] if item["id"] == "r1")
+        route.update({"mode": "flight", "duration_scope": "scheduled", "door_to_door_minutes": 180})
+        event = data["days"][0]["events"][0]
+        event["time"], event["end_time"] = "08:59", "09:00"
+        result = audit_itinerary.audit(data)
+        self.assertFalse(any("时间不足" in item for item in result["blocking"]))
+
+    def test_explicit_cross_day_iso_times_are_used(self) -> None:
+        data = self.load_example()
+        route = next(item for item in data["planning"]["transport_edges"] if item["id"] == "r1")
+        route["door_to_door_minutes"] = 60
+        event = data["days"][0]["events"][0]
+        event.update({"start_at": "2026-10-17T23:30:00+08:00", "end_at": "2026-10-18T00:30:00+08:00"})
+        result = audit_itinerary.audit(data)
+        self.assertFalse(any("时间不足" in item for item in result["blocking"]))
+
     def test_selected_restaurant_legs_must_be_timeline_transport_events(self) -> None:
         data = self.load_example()
         meal_index = next(

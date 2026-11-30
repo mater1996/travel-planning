@@ -190,6 +190,45 @@ class AssembleItineraryTest(unittest.TestCase):
         )
         self.assertEqual(result, {"nested": {"keep": 1, "replace": 3}, "items": [4]})
 
+    def test_normalize_lodging_calculates_actual_room_nights(self) -> None:
+        defaults = assemble_itinerary.default_settings(self.plan)
+        lodging = assemble_itinerary.normalize_lodging({
+            "id": "hotel-1", "name": "测试酒店", "room_requirement": {"rooms": 1},
+            "check_in": "2026-10-03", "check_out": "2026-10-05",
+            "quote": {"amount_per_room_per_night_cny": 300},
+        }, defaults)
+        self.assertIn("1间2晚估算约¥600", lodging["price"])
+        self.assertNotIn("2间2晚", lodging["price"])
+
+    def test_normalize_lodging_preserves_supplier_total_without_recalculation(self) -> None:
+        defaults = assemble_itinerary.default_settings(self.plan)
+        lodging = assemble_itinerary.normalize_lodging({
+            "id": "hotel-2", "name": "测试酒店", "room_requirement": {"rooms": 3},
+            "check_in": "2026-10-03", "check_out": "2026-10-06",
+            "quote": {"total_price_cny": 1680},
+        }, defaults)
+        self.assertIn("快照总价约¥1680", lodging["price"])
+        self.assertNotIn("5040", lodging["price"])
+
+    def test_normalize_lodging_shows_missing_inputs_without_none(self) -> None:
+        defaults = assemble_itinerary.default_settings(self.plan)
+        lodging = assemble_itinerary.normalize_lodging({
+            "id": "hotel-3", "name": "测试酒店", "quote": {"amount_per_room_per_night_cny": 300},
+        }, defaults)
+        self.assertIn("缺少房间数、入住/退房日期", lodging["price"])
+        self.assertNotIn("None", lodging["price"])
+
+    def test_normalize_lodging_preserves_and_defaults_verification_state(self) -> None:
+        defaults = assemble_itinerary.default_settings(self.plan)
+        pending = assemble_itinerary.normalize_lodging({"id": "hotel-4", "name": "测试酒店"}, defaults)
+        self.assertEqual(pending["location_verification"]["status"], "to_recheck")
+        verified = assemble_itinerary.normalize_lodging({
+            "id": "hotel-5", "name": "测试酒店",
+            "location_verification": {"status": "verified", "checked_at": "2026-09-01", "method": "人工", "source_ids": ["s1"]},
+        }, defaults)
+        self.assertEqual(verified["location_verification"]["checked_at"], "2026-09-01")
+        self.assertEqual(verified["location_verification"]["method"], "人工")
+
 
 if __name__ == "__main__":
     unittest.main()
