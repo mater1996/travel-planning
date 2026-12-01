@@ -174,6 +174,8 @@ python3 plugins/travel-planning/skills/travel-planning/scripts/research_sources.
 
 页面内联交互脚本和样式，可直接打开或作为单个 HTML 文件分享。JavaScript 被附件预览禁用时，页面仍可通过纯 CSS 完成主要视图切换。
 
+审查器会把路线的结构化 `door_to_door_minutes` 或 `door_to_door_duration` 与交通事件实际占用时间比较。区间时长按上限校验，无法解析的时长会指出无法完成校验。航班和列车只有在路线明确声明为门到门口径时参与比较，起降或发到时刻与单列的机场、车站接驳不会重复计算。住宿价格会依据房间数和入住、退房日期计算间夜，供应商整段总价保持原报价口径，缺少计算条件时会列出缺项。住宿位置没有来源核验记录时保持 `to_recheck`，不会因坐标或链接自动升级为 `verified`。
+
 ## 仓库结构
 
 ```text

@@ -7,6 +7,7 @@ import argparse
 import importlib.util
 import json
 import math
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,93 @@ def minute_range(value: Any) -> tuple[int, int] | None:
     if start is None or end is None or end < start:
         return None
     return start, end
+
+
+def duration_minutes(value: Any) -> int | None:
+    """Parse a duration, using the upper bound for ranges."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value) if value >= 0 and float(value).is_integer() else None
+    text = str(value or "").strip()
+    if not text:
+        return None
+    numbers = [int(float(item)) for item in re.findall(r"\d+(?:\.\d+)?", text)]
+    if not numbers:
+        return None
+    if any(token in text for token in ("小时", "小時", "hour", "hr")):
+        numbers = [number * 60 for number in numbers]
+    if len(numbers) >= 2 and any(token in text for token in ("–", "—", "-", "至", "到", "~", "～")):
+        return max(numbers[:2])
+    return numbers[0]
+
+
+def transport_required_minutes(route: dict[str, Any]) -> tuple[int | None, str]:
+    for key in ("door_to_door_minutes", "door_to_door_duration"):
+        if key in route:
+            return duration_minutes(route.get(key)), key
+    return None, "door_to_door_duration"
+
+
+def allocated_event_minutes(event: dict[str, Any], day_name: str) -> int | None:
+    start_at, end_at = event.get("start_at"), event.get("end_at")
+    if start_at and end_at:
+        try:
+            start = datetime.fromisoformat(str(start_at).replace("Z", "+00:00"))
+            end = datetime.fromisoformat(str(end_at).replace("Z", "+00:00"))
+            seconds = (end - start).total_seconds()
+            return int(seconds // 60) if seconds >= 0 and seconds % 60 == 0 else None
+        except ValueError:
+            return None
+    start = minute_of(event.get("time"))
+    end = minute_of(event.get("end_time"))
+    if start is None or end is None or end < start:
+        return None
+    return end - start
+
+
+def is_scheduled_intercity(route: dict[str, Any]) -> bool:
+    mode = str(route.get("mode") or "").casefold()
+    scope = str(route.get("duration_scope") or "").casefold()
+    return any(token in mode for token in ("flight", "plane", "train", "rail", "航班", "飞机", "火车", "高铁", "铁路")) and scope in {
+        "scheduled", "in_vehicle", "airport_to_airport", "station_to_station"
+    }
+
+
+def audit_transport_durations(data: dict[str, Any]) -> list[str]:
+    planning = data.get("planning") or {}
+    routes = {
+        str(item.get("id")): item
+        for item in [*(planning.get("transport_edges") or []), *(planning.get("intercity_options") or [])]
+        if item.get("id")
+    }
+    blocking: list[str] = []
+    for day in data.get("days") or []:
+        day_name = str(day.get("date") or day.get("label") or "未命名日期")
+        for event in day.get("events") or []:
+            if event.get("type") != "transport":
+                continue
+            route_id = str(event.get("route_id") or "")
+            route = routes.get(route_id)
+            if not route or is_scheduled_intercity(route):
+                continue
+            required, source = transport_required_minutes(route)
+            if required is None:
+                if source in route:
+                    blocking.append(
+                        f"{day_name} 交通事件“{event.get('title') or route_id}”无法校验耗时："
+                        f"路线 {route_id} 的 {source} 无法解析"
+                    )
+                continue
+            allocated = allocated_event_minutes(event, day_name)
+            if allocated is None:
+                continue
+            if allocated < required:
+                blocking.append(
+                    f"{day_name} 交通事件“{event.get('title') or route_id}”时间不足："
+                    f"分配 {allocated} 分钟，路线 {route_id} 需要 {required} 分钟"
+                )
+    return blocking
 
 
 def event_text(event: dict[str, Any]) -> str:
@@ -320,6 +408,7 @@ def audit(data: dict[str, Any]) -> dict[str, Any]:
     except ValueError as error:
         blocking.append(str(error))
     blocking.extend(audit_route_continuity(data))
+    blocking.extend(audit_transport_durations(data))
 
     planning = data.get("planning") or {}
     meals = {item.get("id"): item for item in planning.get("meal_options") or []}

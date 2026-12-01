@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from datetime import date
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -178,17 +179,60 @@ def normalize_lodging(item: dict[str, Any], defaults: dict[str, Any]) -> dict[st
     result = deepcopy(item)
     quote = result.get("quote") or {}
     result["area"] = item.get("area_anchor") or item.get("district")
-    result["price"] = (
-        f"快照约¥{quote.get('amount_per_room_per_night_cny')}/间夜；"
-        f"2间2晚约¥{quote.get('two_rooms_two_nights_estimate_cny')}"
-        if quote.get("amount_per_room_per_night_cny") is not None else "待重新查询"
+    requirement = item.get("room_requirement") or {}
+    room_count = requirement.get("rooms") or item.get("room_count") or quote.get("rooms")
+    check_in = item.get("check_in") or (item.get("stay") or {}).get("check_in")
+    check_out = item.get("check_out") or (item.get("stay") or {}).get("check_out")
+    nights = None
+    if check_in and check_out:
+        try:
+            nights = (date.fromisoformat(str(check_out)) - date.fromisoformat(str(check_in))).days
+            if nights <= 0:
+                nights = None
+        except ValueError:
+            nights = None
+    per_room_night = next(
+        (quote.get(key) for key in (
+            "amount_per_room_per_night_cny", "price_per_room_per_night_cny",
+            "nightly_rate_cny", "amount_per_night_cny",
+        ) if quote.get(key) is not None), None,
     )
+    total = next(
+        (quote.get(key) for key in (
+            "total_price_cny", "total_amount_cny", "quoted_total_cny", "estimate_total_cny",
+        ) if quote.get(key) is not None), None,
+    )
+    legacy_total = quote.get("two_rooms_two_nights_estimate_cny")
+    if per_room_night is not None:
+        price = f"快照约¥{per_room_night}/间夜"
+        if room_count and nights:
+            price += f"；{room_count}间{nights}晚估算约¥{per_room_night * room_count * nights}"
+        elif legacy_total is not None and room_count == 2 and nights == 2:
+            price += f"；2间2晚估算约¥{legacy_total}"
+        else:
+            missing = []
+            if not room_count:
+                missing.append("房间数")
+            if not nights:
+                missing.append("入住/退房日期")
+            price += f"；无法计算总价，缺少{'、'.join(missing)}"
+    elif total is not None:
+        price = f"快照总价约¥{total}（供应商整段住宿报价）"
+    elif legacy_total is not None and room_count == 2 and nights == 2:
+        price = f"快照总价约¥{legacy_total}（2间2晚供应商报价）"
+    else:
+        price = "住宿价格待重新查询"
+    result["price"] = price
     result["luggage_storage"] = (item.get("luggage_storage") or {}).get("policy") or "入住前确认"
     location = item.get("location") or {}
-    result["location_verification"] = {
-        "status": "verified", "checked_at": location.get("poi_verified_at") or defaults["checked_at"],
-        "method": defaults["location_verification_method"], "source_ids": item.get("source_ids") or [],
-    }
+    verification = deepcopy(item.get("location_verification") or {})
+    if not verification.get("status"):
+        verification["status"] = "to_recheck"
+    if verification.get("status") == "verified":
+        verification.setdefault("checked_at", location.get("poi_verified_at"))
+        verification.setdefault("method", defaults["location_verification_method"])
+        verification.setdefault("source_ids", item.get("source_ids") or [])
+    result["location_verification"] = verification
     result["action_links"] = normalize_actions(
         item.get("action_links") or [], "hotel", defaults["hotel_provider"],
         defaults["hotel_disclaimer"], defaults["checked_at"],
